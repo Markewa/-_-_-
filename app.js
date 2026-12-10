@@ -254,12 +254,26 @@
       if (m) { fn.apply(null, m.slice(1)); done = true; break; }
     }
     if (!done) vNotFound();
+    cardTables();
     if (lastPath !== r.path) window.scrollTo(0, 0);
     lastPath = r.path;
     const h1 = $('#app h1');
     document.title = (h1 ? h1.textContent + ' — ' : '') + 'Портал закупок УОГ';
   }
   window.addEventListener('hashchange', render);
+
+  /* На телефоне строки таблиц показываются карточками: подписи колонок берутся из заголовков */
+  function cardTables() {
+    $$('#app table.t').forEach((t) => {
+      if (t.closest('.protocol') || t.querySelector('[rowspan]')) return;
+      const heads = $$('thead th', t).map((th) => th.textContent.trim());
+      if (!heads.length) return;
+      t.classList.add('cards');
+      $$('tbody tr', t).forEach((tr) => {
+        Array.from(tr.children).forEach((td, i) => { if (td.tagName === 'TD' && !td.hasAttribute('colspan')) td.setAttribute('data-label', heads[i] || ''); });
+      });
+    });
+  }
 
   /* ---------- Шапка ---------- */
   const PUB_NAV = [['/', 'Главная'], ['/search', 'Закупки'], ['/plans', 'Планы закупок'], ['/stats', 'Отчётность'], ['/complaints', 'Реестр жалоб'], ['/rules', 'Регламенты'], ['/verify', 'Проверка подписи']];

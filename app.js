@@ -22,7 +22,15 @@
     supplier: { name: 'Ахметова Динара Кайратовна', short: 'Ахметова Д. К.', pos: 'Директор', org: 's1', label: 'Поставщик' },
     admin: { name: 'Жумабаева Алия Сериковна', short: 'Жумабаева А. С.', pos: 'Администратор портала', org: 'c1', label: 'Администратор' }
   };
-  const me = () => USERS[S.role] || null;
+  const shortName = (n) => { const p = String(n).split(' '); return p[0] + (p[1] ? ' ' + p[1][0] + '.' : '') + (p[2] ? ' ' + p[2][0] + '.' : ''); };
+  function supUser(oid) {
+    oid = oid || S.supOrg || 's1';
+    const st = S.staff.find((u) => u.org === oid && u.role === 'Администратор организации') || S.staff.find((u) => u.org === oid);
+    return { name: st ? st.name : 'Руководитель организации', short: st ? shortName(st.name) : 'Руководитель', pos: st ? st.pos : 'Директор', org: oid, label: 'Поставщик' };
+  }
+  const userFor = (r) => (r === 'supplier' ? supUser() : USERS[r]);
+  const me = () => (S.role === 'guest' ? null : userFor(S.role));
+  const activeSuppliers = () => S.orgs.filter((o) => o.type === 'supplier' && o.status === 'Активна');
   const isCust = () => S.role === 'customer' || S.role === 'admin';
   const isSup = () => S.role === 'supplier';
   const myOrg = () => (me() ? me().org : null);
@@ -139,9 +147,13 @@
     guest: { cn: 'РУКОВОДИТЕЛЬ ОРГАНИЗАЦИИ', org: 'Регистрируемая организация', role: 'guest' }
   };
 
+  function certFor(role, oid) {
+    if (role === 'supplier') { const u = supUser(oid); return { cn: u.name.split(' ').slice(0, 2).join(' ').toUpperCase(), org: org(u.org).name, role: 'supplier', orgId: u.org }; }
+    return CERTS[role] || CERTS.guest;
+  }
   /* Имитация подписания через NCALayer. cb(cert) вызывается после подписи. */
   function sign(what, cb, certs) {
-    certs = certs || [CERTS[S.role] || CERTS.guest];
+    certs = certs || [certFor(S.role)];
     const m = modal('Подписание ЭЦП — NCALayer', '<div class="ncal"><div class="spin"></div>Подключение к NCALayer…</div>', []);
     setTimeout(() => {
       const body = $('.modal-b', m);
@@ -232,6 +244,7 @@
     [/^\/c\/ann\/([\w-]+)$/, need('customer', vCAnn)],
     [/^\/contracts$/, need('any', vContracts)],
     [/^\/contract\/([\w-]+)$/, need('any', vContract)],
+    [/^\/contract\/([\w-]+)\/print$/, need('any', vContractPrint)],
     [/^\/s\/bids$/, need('supplier', vSBids)],
     [/^\/s\/apply\/([\w-]+)$/, need('supplier', vSApply)],
     [/^\/s\/subs$/, need('supplier', vSSubs)],
@@ -243,7 +256,20 @@
   function applyZoom() { document.body.style.zoom = S.zoom || 1; }
   applyZoom();
   let lastPath = null;
+  /* Автоматическая смена статусов по датам: начало и окончание приёма заявок (окончание в 18:00) */
+  function autoStatus() {
+    const now = nowStr(), d = now.slice(0, 10), hh = +now.slice(11, 13);
+    let changed = false;
+    const sys = (action, obj) => { S.audit.unshift({ t: now, user: 'Система', role: '—', action, obj }); changed = true; };
+    S.anns.forEach((a) => {
+      if (a.status === 'Опубликовано' && a.start && a.start <= d) { a.status = 'Приём заявок'; sys('Начат приём заявок (по графику)', a.num); }
+      if (a.status === 'Приём заявок' && a.end && (a.end < d || (a.end === d && hh >= 18)) && !onAppeal(a)) { a.status = 'Рассмотрение'; sys('Окончен приём заявок, заявки вскрыты автоматически', a.num); }
+    });
+    if (changed) save();
+  }
+
   function render() {
+    autoStatus();
     const r = parse();
     P = r.q;
     if (lastPath !== null && lastPath !== r.path && !$('#modal').hidden) closeModal();
@@ -258,7 +284,8 @@
     if (lastPath !== r.path) window.scrollTo(0, 0);
     lastPath = r.path;
     const h1 = $('#app h1');
-    document.title = (h1 ? h1.textContent + ' — ' : '') + 'Портал закупок УОГ';
+    document.title = (h1 ? trS(h1.textContent) + ' — ' : '') + trS('Портал закупок УОГ');
+    document.documentElement.lang = S.lang === 'kz' ? 'kk' : 'ru';
   }
   window.addEventListener('hashchange', render);
 
@@ -289,13 +316,14 @@
       (p === '/search' && /^\/(ann|lot|protocol)\//.test(path)) || (p === '/complaints' && /^\/complaint/.test(path))));
     const cabOn = (p) => path === p || path.startsWith(p + '/') || (p === '/c/ann' && path === '/c/new') || (p === '/contracts' && path.startsWith('/contract/')) || (p === '/s/bids' && path.startsWith('/s/apply'));
     const roleOpts = ['guest', 'customer', 'supplier', 'admin'].map((r) =>
-      '<option value="' + r + '"' + (S.role === r ? ' selected' : '') + '>' + (r === 'guest' ? 'Гость (без входа)' : USERS[r].label + ' — ' + USERS[r].short) + '</option>').join('');
+      '<option value="' + r + '"' + (S.role === r ? ' selected' : '') + '>' + (r === 'guest' ? 'Гость (без входа)' : userFor(r).label + ' — ' + userFor(r).short) + '</option>').join('');
     $('#chrome').innerHTML =
-      '<div class="topbar"><div class="wrap"><span class="lang"><b>Рус</b> | <a href="#" id="kz">Қаз</a></span><span class="fs">Размер шрифта: ' + [1, 1.1, 1.2].map((z, i) => '<button class="fsb' + ((S.zoom || 1) === z ? ' on' : '') + '" data-z="' + z + '" style="font-size:' + (11 + i * 2) + 'px">А</button>').join('') + '</span><span class="sp"></span>' +
-      '<label>Войти как: <select id="roleSel">' + roleOpts + '</select></label><a href="#" id="resetDemo">Сбросить данные</a></div></div>' +
+      '<div class="topbar"><div class="wrap"><span class="lang">' + (S.lang === 'kz' ? '<a href="#" id="ru">Рус</a> | <b>Қаз</b>' : '<b>Рус</b> | <a href="#" id="kz">Қаз</a>') + '</span><span class="fs">Размер шрифта: ' + [1, 1.1, 1.2].map((z, i) => '<button class="fsb' + ((S.zoom || 1) === z ? ' on' : '') + '" data-z="' + z + '" style="font-size:' + (11 + i * 2) + 'px">А</button>').join('') + '</span><span class="sp"></span>' +
+      '<label>Войти как: <select id="roleSel">' + roleOpts + '</select></label>' +
+      (isSup() ? '<label>Организация: <select id="supSel">' + activeSuppliers().map((o) => '<option value="' + o.id + '"' + (o.id === (S.supOrg || 's1') ? ' selected' : '') + '>' + esc(o.name) + '</option>').join('') + '</select></label>' : '') + '<a href="#" id="resetDemo">Сбросить данные</a></div></div>' +
       '<div class="header"><div class="wrap"><a class="logo" href="#/"><span class="logo-mark">УОГ</span><span class="logo-t"><b>Портал закупок УОГ</b><span>Электронные закупки товаров, работ и услуг</span></span></a>' +
       '<div class="user">' + (u
-        ? '<b>' + esc(u.short) + '</b> · <a href="#" id="logout">Выйти</a><br><span class="muted">' + esc(u.pos) + ', ' + esc(org(u.org).name) + '</span>'
+        ? bellHtml() + '<span class="uname"><b>' + esc(u.short) + '</b> · <a href="#" id="logout">Выйти</a><br><span class="muted">' + esc(u.pos) + ', ' + esc(org(u.org).name) + '</span></span>'
         : '<span class="sup">Служба поддержки<br><b>пн–пт, 9:00–18:00</b></span><a class="btn primary" href="#/login">Войти через ЭЦП</a> <a class="btn" href="#/register">Регистрация</a>') + '</div></div></div>' +
       '<nav class="nav"><div class="wrap">' + PUB_NAV.map(([p, t]) => '<a href="#' + p + '"' + (pubOn(p) ? ' class="on"' : '') + '>' + t + '</a>').join('') + '</div></nav>' +
       (u ? '<div class="subnav"><div class="wrap"><span class="lbl">' + (isSup() ? 'Кабинет поставщика' : S.role === 'admin' ? 'Администрирование' : 'Кабинет заказчика') + '</span>' +
@@ -303,10 +331,12 @@
     $('#roleSel').onchange = (e) => {
       S.role = e.target.value; save();
       if (S.role !== 'guest') log('Вход в систему (ЭЦП)');
-      toast(S.role === 'guest' ? 'Вы вышли из системы' : 'Вход выполнен: ' + USERS[S.role].label);
+      toast(S.role === 'guest' ? 'Вы вышли из системы' : 'Вход выполнен: ' + me().label);
       go(S.role === 'customer' || S.role === 'admin' ? '#/c/ann' : S.role === 'supplier' ? '#/s/bids' : '#/');
       render();
     };
+    const ss = $('#supSel');
+    if (ss) ss.onchange = (e) => { S.supOrg = e.target.value; save(); log('Вход в систему (ЭЦП)'); toast('Вход выполнен: ' + org(S.supOrg).name); go('#/s/bids'); render(); };
     $('#resetDemo').onclick = (e) => {
       e.preventDefault();
       confirmBox('Сброс данных', 'Все внесённые изменения будут удалены, и данные вернутся к исходному состоянию.', 'Сбросить', () => {
@@ -314,10 +344,68 @@
       }, true);
     };
     $$('.fsb').forEach((b) => { b.onclick = () => { S.zoom = +b.dataset.z; save(); applyZoom(); chrome(path); }; });
-    $('#kz').onclick = (e) => { e.preventDefault(); toast('Казахская версия интерфейса будет добавлена на следующем этапе'); };
+    const kzA = $('#kz'), ruA = $('#ru');
+    if (kzA) kzA.onclick = (e) => { e.preventDefault(); S.lang = 'kz'; save(); render(); translateAll(); };
+    if (ruA) ruA.onclick = (e) => { e.preventDefault(); S.lang = 'ru'; save(); location.reload(); };
+    bindBell();
     const lo = $('#logout');
     if (lo) lo.onclick = (e) => { e.preventDefault(); log('Выход из системы'); S.role = 'guest'; save(); go('#/'); render(); };
   }
+
+  /* ---------- Уведомления (вычисляются из данных; прочитанные хранятся в S.read) ---------- */
+  function notifs() {
+    const out = [];
+    const add = (id, text, href, kind) => out.push({ id, text, href, kind: kind || 'info' });
+    if (isCust()) {
+      S.contracts.filter((k) => k.status === 'На подписании' && !k.signC).forEach((k) => add('kc-' + k.id, 'Договор ' + k.num + ' ожидает вашей подписи', '#/contract/' + k.id, 'warn'));
+      S.anns.filter((a) => a.status === 'Рассмотрение').forEach((a) => add('rv-' + a.id, 'Закупка ' + a.num + ': заявки вскрыты, требуется рассмотрение', '#/c/ann/' + a.id, 'warn'));
+      S.complaints.filter((c) => c.status === 'Зарегистрирована' || c.status === 'На рассмотрении').forEach((c) => add('cm-' + c.id + c.status, (S.role === 'admin' ? 'Жалоба ' + c.num + ' ожидает рассмотрения' : 'По закупке ' + ann(c.ann).num + ' подана жалоба ' + c.num), '#/complaint/' + c.id, 'err'));
+      if (S.role === 'admin') S.orgs.filter((o) => o.status === 'На проверке').forEach((o) => add('org-' + o.id, 'Новое заявление на регистрацию: ' + o.name, '#/orgs'));
+    }
+    if (isSup()) {
+      const oid = myOrg();
+      const sub = S.subs[oid];
+      if (sub) {
+        const words = sub.keywords.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
+        S.anns.filter((a) => a.status === 'Приём заявок' && sub.methods.includes(a.method) && !S.bids.some((b) => b.ann === a.id && b.sup === oid && b.status !== 'Отозвана') &&
+          (!words.length || words.some((w) => (a.title + ' ' + a.lots.map((l) => l.name).join(' ')).toLowerCase().includes(w))))
+          .forEach((a) => add('sub-' + a.id, 'Новая закупка по подписке: ' + a.num + ' — ' + a.title, '#/ann/' + a.id));
+      }
+      S.bids.filter((b) => b.sup === oid).forEach((b) => {
+        const a = ann(b.ann);
+        if (a.status === 'Итоги подведены' && Object.values(a.winners).includes(b.id)) add('win-' + b.id, 'Вы признаны победителем по закупке ' + a.num, '#/protocol/' + a.id, 'ok');
+        else if (a.status === 'Рассмотрение' && (b.status === 'Допущена' || b.status === 'Отклонена')) add('bs-' + b.id + b.status, 'Ваша заявка по закупке ' + a.num + ' ' + (b.status === 'Допущена' ? 'допущена' : 'отклонена'), '#/s/bids', b.status === 'Допущена' ? 'ok' : 'err');
+      });
+      S.contracts.filter((k) => k.sup === oid && k.status === 'На подписании' && k.signC && !k.signS).forEach((k) => add('ks-' + k.id, 'Договор ' + k.num + ' ожидает вашей подписи', '#/contract/' + k.id, 'warn'));
+      S.complaints.filter((c) => c.sup === oid && c.decision).forEach((c) => add('cd-' + c.id, 'По жалобе ' + c.num + ' вынесено решение', '#/complaint/' + c.id));
+    }
+    const key = S.role + ':' + (myOrg() || '');
+    const read = (S.read && S.read[key]) || [];
+    out.forEach((n) => { n.read = read.includes(n.id); });
+    return out;
+  }
+  function markRead(ids) {
+    const key = S.role + ':' + (myOrg() || '');
+    S.read = S.read || {};
+    S.read[key] = Array.from(new Set((S.read[key] || []).concat(ids)));
+    save();
+  }
+  function bellHtml() {
+    const list = notifs(), unread = list.filter((n) => !n.read).length;
+    return '<span class="bell-w"><button class="bell" id="bell" aria-label="Уведомления" title="Уведомления"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>' +
+      (unread ? '<span class="bell-n">' + unread + '</span>' : '') + '</button><div class="bell-p" id="bellP" hidden><div class="bell-h">Уведомления' + (unread ? '<a href="#" id="readAll">Отметить все прочитанными</a>' : '') + '</div>' +
+      (list.length ? list.map((n) => '<a class="bell-i k-' + n.kind + (n.read ? '' : ' unread') + '" href="' + n.href + '" data-nid="' + n.id + '">' + esc(n.text) + '</a>').join('') : '<div class="empty small">Новых уведомлений нет</div>') + '</div></span>';
+  }
+  function bindBell() {
+    const b = $('#bell'), p = $('#bellP');
+    if (!b) return;
+    b.onclick = (e) => { e.stopPropagation(); p.hidden = !p.hidden; };
+    p.onclick = (e) => e.stopPropagation();
+    $$('.bell-i', p).forEach((a) => { a.onclick = () => { markRead([a.dataset.nid]); p.hidden = true; }; });
+    const ra = $('#readAll');
+    if (ra) ra.onclick = (e) => { e.preventDefault(); markRead(notifs().map((n) => n.id)); render(); };
+  }
+  document.addEventListener('click', () => { const p = $('#bellP'); if (p) p.hidden = true; });
 
   /* ---------- Общие куски разметки ---------- */
   function crumbs(list) {
@@ -399,19 +487,29 @@
     const tab = P.get('tab') || 'ann';
     const canContracts = isCust();
     const statuses = ['Опубликовано', 'Приём заявок', 'Рассмотрение', 'Итоги подведены', 'Отменено'];
-    const anns = filterAnns(publicAnns(), P).sort((a, b) => (b.pub || '').localeCompare(a.pub || ''));
+    const SORTS = { pub: (a, b) => (b.pub || '').localeCompare(a.pub || ''), end: (a, b) => (a.end || '').localeCompare(b.end || ''), sum: (a, b) => annSum(b) - annSum(a), sum_asc: (a, b) => annSum(a) - annSum(b) };
+    const sortKey = SORTS[P.get('sort')] ? P.get('sort') : 'pub';
+    const anns = filterAnns(publicAnns(), P).sort(SORTS[sortKey]);
+    const PAGE = 10;
+    const page = Math.max(1, +P.get('p') || 1);
+    const slice = (arr) => arr.slice((page - 1) * PAGE, page * PAGE);
+    const pageUrl = (n) => { const q = new URLSearchParams(P); q.set('p', n); return '#/search?' + q.toString(); };
+    const pager = (total) => { const pages = Math.ceil(total / PAGE); if (pages < 2) return '';
+      return '<div class="pager">' + (page > 1 ? '<a href="' + pageUrl(page - 1) + '">‹</a>' : '<span class="dis">‹</span>') +
+        Array.from({ length: pages }, (_, i) => (i + 1 === page ? '<span class="cur">' + (i + 1) + '</span>' : '<a href="' + pageUrl(i + 1) + '">' + (i + 1) + '</a>')).join('') +
+        (page < pages ? '<a href="' + pageUrl(page + 1) + '">›</a>' : '<span class="dis">›</span>') + '</div>'; };
     const lots = [];
     anns.forEach((a) => a.lots.forEach((l) => lots.push({ a, l })));
     const s = (P.get('q') || '').toLowerCase();
     const lotsF = lots.filter((x) => !s || (x.l.name + ' ' + x.a.num).toLowerCase().includes(s) || x.a.title.toLowerCase().includes(s));
-    const tabUrl = (t) => { const q = new URLSearchParams(P); q.set('tab', t); return '#/search?' + q.toString(); };
+    const tabUrl = (t) => { const q = new URLSearchParams(P); q.set('tab', t); q.delete('p'); return '#/search?' + q.toString(); };
 
     let body = '';
-    if (tab === 'ann') body = annTable(anns);
+    if (tab === 'ann') body = annTable(slice(anns)) + pager(anns.length);
     else if (tab === 'lots') {
       body = lotsF.length ? '<div class="tw"><table class="t"><thead><tr><th>№ лота</th><th>Наименование лота</th><th>Объявление</th><th class="num">Кол-во</th><th>Ед.</th><th class="num">Цена за ед., ₸</th><th class="num">Сумма, ₸</th><th>Окончание приёма</th><th>Статус</th></tr></thead><tbody>' +
-        lotsF.map((x) => '<tr><td class="nw"><a href="#/lot/' + x.l.id + '">' + esc(x.a.num) + '-' + x.l.n + '</a></td><td><a href="#/lot/' + x.l.id + '">' + esc(x.l.name) + '</a></td><td class="nw"><a href="#/ann/' + x.a.id + '">' + esc(x.a.num) + '</a></td><td class="num">' + fmtNum(x.l.qty) + '</td><td>' + esc(x.l.unit) + '</td><td class="num">' + fmtNum(x.l.price, 2) + '</td><td class="num">' + fmtNum(x.l.qty * x.l.price, 2) + '</td><td class="nw">' + fmtDate(x.a.end) + '</td><td>' + badge(x.a.status) + '</td></tr>').join('') +
-        '</tbody></table></div>' : '<div class="empty">Лоты не найдены.</div>';
+        slice(lotsF).map((x) => '<tr><td class="nw"><a href="#/lot/' + x.l.id + '">' + esc(x.a.num) + '-' + x.l.n + '</a></td><td><a href="#/lot/' + x.l.id + '">' + esc(x.l.name) + '</a></td><td class="nw"><a href="#/ann/' + x.a.id + '">' + esc(x.a.num) + '</a></td><td class="num">' + fmtNum(x.l.qty) + '</td><td>' + esc(x.l.unit) + '</td><td class="num">' + fmtNum(x.l.price, 2) + '</td><td class="num">' + fmtNum(x.l.qty * x.l.price, 2) + '</td><td class="nw">' + fmtDate(x.a.end) + '</td><td>' + badge(x.a.status) + '</td></tr>').join('') +
+        '</tbody></table></div>' + pager(lotsF.length) : '<div class="empty">Лоты не найдены.</div>';
     } else if (tab === 'contracts') {
       if (!canContracts) body = '<div class="note lock">🔒 Поиск по договорам доступен только сотрудникам УОГ. <a href="#/login">Войдите через ЭЦП</a> под учётной записью заказчика.</div>';
       else {
@@ -441,13 +539,19 @@
       '<div class="tabs"><a href="' + tabUrl('ann') + '"' + (tab === 'ann' ? ' class="on"' : '') + '>Объявления <span class="cnt">' + anns.length + '</span></a>' +
       '<a href="' + tabUrl('lots') + '"' + (tab === 'lots' ? ' class="on"' : '') + '>Лоты <span class="cnt">' + lotsF.length + '</span></a>' +
       '<a href="' + tabUrl('contracts') + '"' + (tab === 'contracts' ? ' class="on"' : '') + '>Договоры ' + (canContracts ? '<span class="cnt">' + S.contracts.length + '</span>' : '🔒') + '</a></div>' +
-      '<div class="panel">' + (tab !== 'contracts' || canContracts ? '<div class="panel-h" style="font-weight:400">Показано с ' + (shown ? 1 : 0) + ' по ' + shown + ' из ' + shown + ' записей</div>' : '') + body + '</div>');
+      '<div class="panel">' + (tab !== 'contracts' || canContracts ? '<div class="panel-h" style="font-weight:400">' +
+        (tab === 'contracts' ? 'Показано с ' + (shown ? 1 : 0) + ' по ' + shown + ' из ' + shown + ' записей' : 'Показано с ' + (shown ? (page - 1) * PAGE + 1 : 0) + ' по ' + Math.min(page * PAGE, shown) + ' из ' + shown + ' записей') +
+        (tab !== 'contracts' ? '<span class="r"><label class="sort-l">Сортировка: <select id="sortSel">' + [['pub', 'По дате публикации'], ['end', 'По сроку окончания приёма'], ['sum', 'По сумме (по убыванию)'], ['sum_asc', 'По сумме (по возрастанию)']].map(([v, t]) => '<option value="' + v + '"' + (v === sortKey ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label></span>' : '') +
+        '</div>' : '') + body + '</div>');
+    const so = $('#sortSel');
+    if (so) so.onchange = () => { const q = new URLSearchParams(P); q.set('sort', so.value); q.delete('p'); go('#/search?' + q.toString()); };
     $('#statBtn').onclick = () => { const b = $('#statBox'); b.hidden = !b.hidden; };
     $('#flt').onsubmit = (e) => {
       e.preventDefault();
       const q = new URLSearchParams();
       q.set('tab', tab);
       ['q', 'num', 'year', 'subj', 'method', 'status', 'min', 'max'].forEach((k) => { const v = e.target[k].value.trim(); if (v) q.set(k, v); });
+      if (P.get('sort')) q.set('sort', P.get('sort'));
       go('#/search?' + q.toString());
     };
   }
@@ -635,10 +739,10 @@
       '<p class="small muted" style="margin-bottom:0">Нет учётной записи? <a href="#/register">Зарегистрируйте организацию</a></p></div></div>' +
       '</div>');
     $('#loginBtn').onclick = () => sign('Аутентификация на портале закупок УОГ', (c) => {
-      S.role = c.role; save(); log('Вход в систему (ЭЦП)');
-      toast('Добро пожаловать, ' + USERS[c.role].short);
+      S.role = c.role; if (c.orgId) S.supOrg = c.orgId; save(); log('Вход в систему (ЭЦП)');
+      toast('Добро пожаловать, ' + me().short);
       go(isSup() ? '#/s/bids' : '#/c/ann');
-    }, [CERTS.customer, CERTS.supplier, CERTS.admin]);
+    }, [CERTS.customer, CERTS.admin].concat(activeSuppliers().map((o) => certFor('supplier', o.id))));
   }
 
   function vRegister() {
@@ -886,7 +990,7 @@
 
     let bidsBlock = '';
     if (a.status === 'Приём заявок' || a.status === 'Опубликовано') {
-      bidsBlock = '<div class="panel"><div class="panel-h">Заявки</div><div class="panel-b">Заявки участников станут доступны комиссии после вскрытия (кнопка «Вскрыть заявки»).</div></div>';
+      bidsBlock = '<div class="panel"><div class="panel-h">Заявки</div><div class="panel-b">' + (a.status === 'Опубликовано' ? 'Приём заявок откроется автоматически ' + fmtDate(a.start) + ' в 09:00.' : 'Приём заявок завершится автоматически ' + fmtDate(a.end) + ' в 18:00, после чего заявки будут вскрыты и станут доступны комиссии.') + '</div></div>';
     } else if (opened) {
       bidsBlock = '<div class="panel"><div class="panel-h">Рассмотрение заявок <span class="muted" style="font-weight:400">(' + bids.length + ')</span></div>' + (bids.length ? '<div class="tw"><table class="t"><thead><tr><th>Участник</th><th>Подана</th><th>Отеч. произв.</th><th class="num">Сумма заявки, ₸</th><th>Обеспечение</th><th>Документы</th><th>Статус</th>' + (a.status === 'Рассмотрение' ? '<th></th>' : '') + '</tr></thead><tbody>' +
         bids.map((b) => '<tr><td>' + esc(org(b.sup).name) + (org(b.sup).resident === false ? ' <span class="badge b-gray">нерезидент</span>' : '') + '</td><td class="nw">' + fmtDate(b.at) + '</td><td>' + (b.domestic ? 'Да' : 'Нет') + '</td><td class="num">' + fmtNum(bidTotal(b), 2) + '</td><td class="small">' + (b.security ? esc(b.security.type) : (a.method === 'tender' ? '<span style="color:var(--err)">Не представлено</span>' : 'Не требуется')) + '</td><td class="small">' + b.docs.length + ' файл(ов)</td><td>' + badge(b.status) + (b.reason ? '<div class="small muted">' + esc(b.reason) + '</div>' : '') + '</td>' +
@@ -1029,7 +1133,7 @@
     if (k.status === 'На подписании' && isCust() && !k.signC) acts += '<button class="btn primary" id="signC">Подписать ЭЦП (заказчик)</button>';
     if (k.status === 'На подписании' && isSup() && k.signC && !k.signS) acts += '<button class="btn primary" id="signS">Подписать ЭЦП (поставщик)</button>';
     if (k.status === 'Действует' && isCust()) acts += '<button class="btn primary" id="addAct">+ Акт исполнения</button>';
-    acts += '<button class="btn" id="pdf">Скачать договор</button>';
+    acts += '<button class="btn" id="pdf">Печатная форма договора</button>';
     const sigRow = (who, name, d) => '<div>' + who + '</div><div>' + (d ? '✓ ' + esc(name) + ' — подписано ЭЦП ' + fmtDate(d) : '<span class="muted">Ожидает подписания: ' + esc(name) + '</span>') + '</div>';
     set(crumbs([['#/contracts', 'Договоры'], [null, k.num]]) + head('Договор ' + k.num, badge(k.status) + ' · ' + esc(l.name), acts) +
       (k.status === 'На подписании' ? '<div class="note warn">Договор вступит в силу после подписания ЭЦП обеими сторонами. ' + (!k.signC ? 'Первым подписывает заказчик.' : 'Ожидается подпись поставщика.') + '</div>' : '') +
@@ -1049,7 +1153,7 @@
       '<aside><div class="panel"><div class="panel-h">Документы</div><div class="panel-b">' + fileList(['Договор ' + k.num + '.pdf', 'Техническая спецификация.pdf'].concat(k.acts.map((x, i) => 'Акт ' + (i + 1) + ' от ' + fmtDate(x.date) + '.pdf'))) + '</div></div></aside></div>');
     bindDocs();
     const on = (sel, fn) => { const el = $(sel); if (el) el.onclick = fn; };
-    on('#pdf', () => window.print());
+    on('#pdf', () => go('#/contract/' + k.id + '/print'));
     on('#signC', () => sign('Договор ' + k.num, () => { k.signC = nowStr(); log('Договор подписан заказчиком', k.num); toast('Договор подписан. Ожидается подпись поставщика'); render(); }));
     on('#signS', () => sign('Договор ' + k.num, () => { k.signS = nowStr(); k.status = 'Действует'; log('Договор подписан поставщиком', k.num); toast('Договор подписан обеими сторонами и вступил в силу'); render(); }));
     on('#addAct', () => formModal('Акт исполнения по договору ' + k.num, '<div class="field"><label class="req">Документ</label><input name="desc" required placeholder="Например, Поставка партии №3, накладная №1234"></div>' +
@@ -1061,6 +1165,29 @@
       if (execPct(k) >= 100) k.status = 'Исполнен';
       log('Добавлен акт исполнения', k.num); toast(k.status === 'Исполнен' ? 'Договор исполнен в полном объёме' : 'Акт исполнения добавлен'); render();
     }));
+  }
+
+  function vContractPrint(id) {
+    const k = S.contracts.find((x) => x.id === id);
+    if (!k || (isSup() && k.sup !== myOrg())) return vNotFound();
+    const a = ann(k.ann), l = lotById(k.lot), b = S.bids.find((x) => x.id === k.bid), so = org(k.sup), co = org('c1');
+    const price = b ? b.prices[l.id] : k.sum / l.qty;
+    const head2 = S.staff.find((u) => u.org === k.sup && u.role === 'Администратор организации');
+    const sig = (who, name, d) => '<div style="flex:1;min-width:240px"><b>' + who + '</b><br>' + esc(name) + '<div style="margin-top:10px;padding:8px 10px;border:1px dashed ' + (d ? '#2e7d32' : '#b9c3cd') + ';font-size:12px;color:' + (d ? '#23722a' : '#5d6976') + '">' + (d ? 'Подписано ЭЦП ' + fmtDate(d) : 'Не подписано') + '</div></div>';
+    set(crumbs([['#/contracts', 'Договоры'], ['#/contract/' + k.id, k.num], [null, 'Печатная форма']]) +
+      '<div class="no-print" style="display:flex;gap:8px;justify-content:flex-end;margin-bottom:10px"><a class="btn" href="#/contract/' + k.id + '">Назад к договору</a><button class="btn primary" onclick="window.print()">Печать / сохранить в PDF</button></div>' +
+      '<div class="protocol"><h1>Договор № ' + esc(k.num) + '</h1><div class="pc">о закупке ' + (subj(a) === 'Товар' ? 'товаров' : subj(a) === 'Работа' ? 'работ' : 'услуг') + '</div>' +
+      '<div style="display:flex;justify-content:space-between"><span>г. Уральск</span><span>' + fmtDate(k.date) + '</span></div>' +
+      '<p><b>' + esc(co.name) + '</b>, именуемое в дальнейшем «Заказчик», с одной стороны, и <b>' + esc(so.name) + '</b>, именуемое в дальнейшем «Поставщик», в лице первого руководителя (' + esc(head2 ? head2.pos.toLowerCase() + ' — ' + head2.name : 'руководитель организации') + '), действующего на основании устава, с другой стороны, на основании протокола об итогах закупки № ' + esc(a.num) + ' от ' + fmtDate(a.results) + ' заключили настоящий договор о нижеследующем.</p>' +
+      '<h3>1. Предмет договора</h3><p>1.1. Поставщик обязуется ' + (subj(a) === 'Товар' ? 'поставить' : subj(a) === 'Работа' ? 'выполнить' : 'оказать') + ', а Заказчик принять и оплатить:</p>' +
+      '<table class="t"><thead><tr><th>№</th><th>Наименование</th><th>Ед.</th><th class="num">Кол-во</th><th class="num">Цена за ед., ₸</th><th class="num">Сумма, ₸</th></tr></thead><tbody><tr><td>1</td><td>' + esc(l.name) + '</td><td>' + esc(l.unit) + '</td><td class="num">' + fmtNum(l.qty) + '</td><td class="num">' + fmtNum(price, 2) + '</td><td class="num">' + fmtNum(k.sum, 2) + '</td></tr></tbody></table>' +
+      '<h3>2. Цена договора и порядок оплаты</h3><p>2.1. Общая сумма договора составляет <b>' + money(k.sum) + '</b> без учёта НДС.</p><p>2.2. Оплата производится в течение 30 календарных дней после подписания сторонами акта приёма-передачи (акта выполненных работ, оказанных услуг).</p>' +
+      '<h3>3. Сроки и место исполнения</h3><p>3.1. Срок: ' + esc(a.term) + '.</p><p>3.2. Место поставки: ' + esc(a.place) + '.</p><p>3.3. Договор действует ' + esc(k.term) + '.</p>' +
+      '<h3>4. Ответственность сторон</h3><p>4.1. За просрочку исполнения обязательств Поставщик уплачивает неустойку в размере 0,1% от суммы неисполненных обязательств за каждый день просрочки, но не более 10% от суммы договора.</p><p>4.2. Споры разрешаются путём переговоров, а при недостижении согласия — в судебном порядке в соответствии с законодательством Республики Казахстан.</p>' +
+      '<h3>5. Прочие условия</h3><p>5.1. Договор заключён в электронной форме на портале закупок УОГ и подписан электронными цифровыми подписями сторон.</p><p>5.2. Техническая спецификация является неотъемлемой частью договора.</p>' +
+      '<h3>6. Реквизиты и подписи сторон</h3><div style="display:flex;gap:24px;flex-wrap:wrap">' +
+      sig('Заказчик', co.name + ', БИН ' + co.bin + ', ' + (co.city || ''), k.signC) +
+      sig('Поставщик', so.name + (so.bin ? ', БИН ' + so.bin : '') + ', ' + (so.city || ''), k.signS) + '</div></div>');
   }
 
   /* ================= КАБИНЕТ ПОСТАВЩИКА ================= */
@@ -1235,5 +1362,78 @@
     set('<div style="max-width:560px;margin:30px auto"><div class="panel"><div class="panel-b"><h1>Страница не найдена</h1><p>Запрошенная страница не существует или была удалена.</p><a class="btn" href="#/">На главную</a></div></div></div>');
   }
 
+  
+  /* ---------- Казахский язык: перевод интерфейса по словарю ---------- */
+  const KZ = new Map([["Главная", "Басты бет"], ["Закупки", "Сатып алулар"], ["Планы закупок", "Сатып алу жоспарлары"], ["Отчётность", "Есептілік"], ["Реестр жалоб", "Шағымдар тізілімі"], ["Регламенты", "Регламенттер"], ["Проверка подписи", "Қолтаңбаны тексеру"], ["Войти через ЭЦП", "ЭЦҚ арқылы кіру"], ["Регистрация", "Тіркелу"], ["Выйти", "Шығу"], ["Войти как:", "Кіру режимі:"], ["Организация:", "Ұйым:"], ["Сбросить данные", "Деректерді қалпына келтіру"], ["Размер шрифта:", "Қаріп өлшемі:"], ["Служба поддержки", "Қолдау қызметі"], ["пн–пт, 9:00–18:00", "дс–жм, 9:00–18:00"], ["Портал закупок УОГ", "УОГ сатып алу порталы"], ["Электронные закупки товаров, работ и услуг", "Тауарларды, жұмыстарды және қызметтерді электрондық сатып алу"], ["Кабинет заказчика", "Тапсырыс берушінің кабинеті"], ["Кабинет поставщика", "Өнім берушінің кабинеті"], ["Администрирование", "Әкімшілендіру"], ["Мои объявления", "Менің хабарландыруларым"], ["Договоры", "Шарттар"], ["Сотрудники", "Қызметкерлер"], ["Журнал действий", "Әрекеттер журналы"], ["Мои заявки", "Менің өтінімдерім"], ["Подписки", "Жазылымдар"], ["Мои договоры", "Менің шарттарым"], ["Организации", "Ұйымдар"], ["Рассмотрение жалоб", "Шағымдарды қарау"], ["Объявления", "Хабарландырулар"], ["Гость (без входа)", "Қонақ (кірусіз)"], ["Заказчик", "Тапсырыс беруші"], ["Поставщик", "Өнім беруші"], ["Администратор", "Әкімші"], ["Черновик", "Жоба"], ["Опубликовано", "Жарияланды"], ["Опубликовано (прием заявок)", "Жарияланды (өтінімдерді қабылдау)"], ["Рассмотрение заявок", "Өтінімдерді қарау"], ["Завершено", "Аяқталды"], ["Отменено", "Болдырылмады"], ["На обжаловании", "Шағымдануда"], ["Подана", "Берілді"], ["Допущена", "Жіберілді"], ["Отклонена", "Қабылданбады"], ["Отозвана", "Кері қайтарылды"], ["Победитель", "Жеңімпаз"], ["На подписании", "Қол қоюда"], ["Действует", "Қолданыста"], ["Исполнен", "Орындалды"], ["Расторгнут", "Бұзылды"], ["Зарегистрирована", "Тіркелді"], ["На рассмотрении", "Қаралуда"], ["Удовлетворена", "Қанағаттандырылды"], ["Утверждён", "Бекітілді"], ["Корректировка", "Түзету"], ["Исполняется", "Орындалуда"], ["Активна", "Белсенді"], ["Активен", "Белсенді"], ["На проверке", "Тексерілуде"], ["Заблокирован", "Бұғатталған"], ["Открытый тендер", "Ашық тендер"], ["Запрос ценовых предложений", "Баға ұсыныстарын сұрату"], ["Из одного источника", "Бір көзден"], ["Товар", "Тауар"], ["Работа", "Жұмыс"], ["Услуга", "Қызмет"], ["Январь", "Қаңтар"], ["Февраль", "Ақпан"], ["Март", "Наурыз"], ["Апрель", "Сәуір"], ["Май", "Мамыр"], ["Июнь", "Маусым"], ["Июль", "Шілде"], ["Август", "Тамыз"], ["Сентябрь", "Қыркүйек"], ["Октябрь", "Қазан"], ["Ноябрь", "Қараша"], ["Декабрь", "Желтоқсан"], ["Закупки товаров, работ и услуг УОГ", "УОГ тауарларды, жұмыстарды және қызметтерді сатып алу"], ["Планы закупок, объявления, приём заявок, итоги и договоры в одном месте. Участие — по ЭЦП.", "Сатып алу жоспарлары, хабарландырулар, өтінімдерді қабылдау, қорытындылар мен шарттар бір жерде. Қатысу — ЭЦҚ арқылы."], ["Номер объявления, наименование закупки или лота", "Хабарландыру нөмірі, сатып алу немесе лот атауы"], ["Найти", "Іздеу"], ["Быстрый переход:", "Жылдам өту:"], ["идёт приём заявок", "өтінімдер қабылдануда"], ["поиск по лотам", "лоттар бойынша іздеу"], ["планы закупок на 2026 год", "2026 жылғы сатып алу жоспарлары"], ["Активных закупок", "Белсенді сатып алулар"], ["Сумма активных закупок", "Белсенді сатып алулар сомасы"], ["Зарегистрированных поставщиков", "Тіркелген өнім берушілер"], ["Заключено договоров в 2026 году", "2026 жылы жасалған шарттар"], ["Последние объявления", "Соңғы хабарландырулар"], ["Все объявления →", "Барлық хабарландырулар →"], ["Способы закупок", "Сатып алу тәсілдері"], ["Как принять участие", "Қалай қатысуға болады"], ["Зарегистрируйте организацию", "Ұйымды тіркеңіз"], ["Войдите с помощью ЭЦП через NCALayer", "NCALayer арқылы ЭЦҚ-мен кіріңіз"], ["Настройте подписки на закупки", "Сатып алуларға жазылымды баптаңыз"], ["Подайте заявку и обеспечение", "Өтінім мен қамтамасыз етуді беріңіз"], ["Подпишите договор ЭЦП", "Шартқа ЭЦҚ-мен қол қойыңыз"], ["Документы", "Құжаттар"], ["Все →", "Барлығы →"], ["№", "№"], ["Наименование объявления", "Хабарландыру атауы"], ["Способ", "Тәсіл"], ["Начало приема заявок", "Өтінімдерді қабылдаудың басталуы"], ["Окончание приема заявок", "Өтінімдерді қабылдаудың аяқталуы"], ["Сумма, ₸", "Сомасы, ₸"], ["Статус", "Мәртебесі"], ["Заявок", "Өтінімдер"], ["Объявления о закупках", "Сатып алу туралы хабарландырулар"], ["Объявления о проведении закупок", "Сатып алуды өткізу туралы хабарландырулар"], ["Поиск объявлений (общий)", "Хабарландыруларды іздеу (жалпы)"], ["Наименование закупки или лота", "Сатып алу немесе лот атауы"], ["Номер", "Нөмірі"], ["Финансовый год", "Қаржы жылы"], ["Предмет закупки", "Сатып алу нысанасы"], ["Способ закупки", "Сатып алу тәсілі"], ["Сумма закупки с, ₸", "Сатып алу сомасы, бастап ₸"], ["Сумма закупки по, ₸", "Сатып алу сомасы, дейін ₸"], ["Все", "Барлығы"], ["Все статусы", "Барлық мәртебелер"], ["Все способы", "Барлық тәсілдер"], ["Отменить", "Болдырмау"], ["Статистика", "Статистика"], ["Лоты", "Лоттар"], ["Сортировка:", "Сұрыптау:"], ["По дате публикации", "Жарияланған күні бойынша"], ["По сроку окончания приёма", "Қабылдау мерзімі бойынша"], ["По сумме (по убыванию)", "Сомасы бойынша (кему)"], ["По сумме (по возрастанию)", "Сомасы бойынша (өсу)"], ["Статистика по опубликованным объявлениям за 2026 год", "2026 жылы жарияланған хабарландырулар бойынша статистика"], ["Количество", "Саны"], ["Сумма, тыс. ₸", "Сомасы, мың ₸"], ["Всего:", "Барлығы:"], ["№ лота", "Лот №"], ["Наименование лота", "Лот атауы"], ["Объявление", "Хабарландыру"], ["Кол-во", "Саны"], ["Ед.", "Өлш. бір."], ["Цена за ед., ₸", "Бірлік бағасы, ₸"], ["Окончание приёма", "Қабылдаудың аяқталуы"], ["Лоты не найдены.", "Лоттар табылмады."], ["Объявления не найдены. Измените условия поиска.", "Хабарландырулар табылмады. Іздеу шарттарын өзгертіңіз."], ["Общие сведения", "Жалпы мәліметтер"], ["Номер объявления", "Хабарландыру нөмірі"], ["Заказчик / организатор", "Тапсырыс беруші / ұйымдастырушы"], ["Дата публикации", "Жарияланған күні"], ["Начало приёма заявок", "Өтінімдерді қабылдаудың басталуы"], ["Окончание приёма заявок", "Өтінімдерді қабылдаудың аяқталуы"], ["Общая сумма закупки", "Сатып алудың жалпы сомасы"], ["без НДС", "ҚҚС-сыз"], ["Обеспечение заявки", "Өтінімді қамтамасыз ету"], ["Не требуется", "Талап етілмейді"], ["Место поставки", "Жеткізу орны"], ["Срок поставки / оказания услуг", "Жеткізу / қызмет көрсету мерзімі"], ["Приоритет отечественным производителям", "Отандық өндірушілерге басымдық"], ["Наименование", "Атауы"], ["Итого", "Жиыны"], ["Документация", "Құжаттама"], ["Изменения и поправки", "Өзгерістер мен түзетулер"], ["Изменений не вносилось", "Өзгерістер енгізілген жоқ"], ["Заявки", "Өтінімдер"], ["Сведения о количестве и содержании заявок не отображаются до окончания приёма заявок.", "Өтінімдердің саны мен мазмұны туралы мәліметтер қабылдау аяқталғанға дейін көрсетілмейді."], ["Итоги закупки", "Сатып алу қорытындылары"], ["Лот", "Лот"], ["Сумма договора, ₸", "Шарт сомасы, ₸"], ["Протокол итогов", "Қорытынды хаттама"], ["Протокол итогов →", "Қорытынды хаттама →"], ["Подать заявку", "Өтінім беру"], ["Изменить мою заявку", "Өтінімімді өзгерту"], ["Подать жалобу", "Шағым беру"], ["Управление закупкой", "Сатып алуды басқару"], ["Карточка объявления", "Хабарландыру карточкасы"], ["Цена за единицу", "Бірлік бағасы"], ["Сумма лота", "Лот сомасы"], ["Срок поставки", "Жеткізу мерзімі"], ["Техническая спецификация", "Техникалық ерекшелік"], ["Участники", "Қатысушылар"], ["Все зарегистрированные поставщики", "Барлық тіркелген өнім берушілер"], ["Только отечественные производители (квота)", "Тек отандық өндірушілер (квота)"], ["только отеч. производители", "тек отандық өндірушілер"], ["Годовой план закупок товаров, работ и услуг УОГ", "УОГ тауарларды, жұмыстарды және қызметтерді сатып алудың жылдық жоспары"], ["Номер или наименование", "Нөмірі немесе атауы"], ["Год", "Жыл"], ["№ пункта", "Тармақ №"], ["Срок", "Мерзімі"], ["Версия", "Нұсқа"], ["Корректировать", "Түзету"], ["Создать объявление", "Хабарландыру құру"], ["Пункты плана не найдены.", "Жоспар тармақтары табылмады."], ["Регламенты и нормативные документы", "Регламенттер және нормативтік құжаттар"], ["Документы, регулирующие закупки УОГ и работу портала", "УОГ сатып алуларын және портал жұмысын реттейтін құжаттар"], ["Документ", "Құжат"], ["Дата редакции", "Редакция күні"], ["Формат", "Пішімі"], ["Размер", "Көлемі"], ["Проверка подписания документов", "Құжаттарға қол қоюды тексеру"], ["Проверка ЭЦП документов, сформированных на портале: протоколов, договоров, заявок", "Порталда қалыптастырылған құжаттардың ЭЦҚ-сын тексеру: хаттамалар, шарттар, өтінімдер"], ["Документ для проверки", "Тексерілетін құжат"], ["Файл документа или подписи (.pdf, .xml, .cms)", "Құжат немесе қолтаңба файлы (.pdf, .xml, .cms)"], ["или номер документа на портале", "немесе порталдағы құжат нөмірі"], ["Проверить", "Тексеру"], ["Результат проверки", "Тексеру нәтижесі"], ["Сертификат", "Сертификат"], ["Действителен, отзыв не зарегистрирован", "Жарамды, кері қайтарып алу тіркелмеген"], ["Алгоритм", "Алгоритм"], ["Статистика, аналитика и отчёты", "Статистика, талдау және есептер"], ["Данные по закупкам УОГ за 2026 год", "2026 жылғы УОГ сатып алулары бойынша деректер"], ["Выгрузить в Excel", "Excel-ге жүктеу"], ["Печать", "Басып шығару"], ["Объявлено закупок", "Жарияланған сатып алулар"], ["Заявок на одну закупку в среднем", "Бір сатып алуға орташа өтінім саны"], ["Доля отечественных поставщиков в договорах", "Шарттардағы отандық өнім берушілер үлесі"], ["Сумма закупок по способам", "Тәсілдер бойынша сатып алу сомасы"], ["Закупки по статусам", "Мәртебелер бойынша сатып алулар"], ["Публикации по месяцам", "Айлар бойынша жарияланымдар"], ["Крупнейшие поставщики по сумме договоров", "Шарт сомасы бойынша ірі өнім берушілер"], ["Отеч. производитель", "Отандық өндіруші"], ["Договоров", "Шарттар"], ["Да", "Иә"], ["Нет", "Жоқ"], ["Вход на портал", "Порталға кіру"], ["Нет учётной записи?", "Есептік жазба жоқ па?"], ["Регистрация участника", "Қатысушыны тіркеу"], ["Регистрация потенциального поставщика на портале закупок УОГ", "УОГ сатып алу порталында әлеуетті өнім берушіні тіркеу"], ["Резидент РК", "ҚР резиденті"], ["Нерезидент РК", "ҚР бейрезиденті"], ["БИН", "БСН"], ["Организационно-правовая форма", "Ұйымдық-құқықтық нысаны"], ["Наименование организации", "Ұйымның атауы"], ["Город", "Қала"], ["Отечественный производитель", "Отандық өндіруші"], ["Юридический адрес", "Заңды мекенжайы"], ["Руководитель (ФИО)", "Басшы (ТАӘ)"], ["Контактный телефон", "Байланыс телефоны"], ["Электронная почта", "Электрондық пошта"], ["Устав и справка о регистрации", "Жарғы және тіркеу туралы анықтама"], ["Подписать ЭЦП и отправить", "ЭЦҚ-мен қол қойып жіберу"], ["Страна регистрации", "Тіркелген елі"], ["Полное наименование организации", "Ұйымның толық атауы"], ["Мои жалобы", "Менің шағымдарым"], ["Жалобы участников на действия заказчика и закупочной комиссии", "Қатысушылардың тапсырыс беруші мен сатып алу комиссиясының әрекеттеріне шағымдары"], ["№ жалобы", "Шағым №"], ["Дата", "Күні"], ["Заявитель", "Өтініш беруші"], ["Закупка", "Сатып алу"], ["Предмет", "Нысанасы"], ["Жалоб нет.", "Шағымдар жоқ."], ["Предмет обжалования", "Шағымдану нысанасы"], ["Текст жалобы", "Шағым мәтіні"], ["Решение", "Шешім"], ["Принять к рассмотрению", "Қарауға қабылдау"], ["Вынести решение", "Шешім шығару"], ["Положения документации", "Құжаттама ережелері"], ["Действия закупочной комиссии", "Сатып алу комиссиясының әрекеттері"], ["Отмена закупки", "Сатып алуды болдырмау"], ["Иное", "Басқа"], ["Подача жалобы", "Шағым беру"], ["Суть жалобы и требования", "Шағымның мәні мен талаптары"], ["Подтверждающие документы", "Растайтын құжаттар"], ["Подписать ЭЦП и подать", "ЭЦҚ-мен қол қойып беру"], ["Объявления о закупках УОГ", "УОГ сатып алу хабарландырулары"], ["Все закупки УОГ, включая черновики", "УОГ-тың барлық сатып алулары, жобаларды қоса"], ["Создание объявления о закупке", "Сатып алу туралы хабарландыру құру"], ["Наименование закупки", "Сатып алу атауы"], ["Пункт плана закупок", "Сатып алу жоспарының тармағы"], ["Сохранить черновик", "Жобаны сақтау"], ["Подписать ЭЦП и опубликовать", "ЭЦҚ-мен қол қойып жариялау"], ["Отмена", "Болдырмау"], ["Квота", "Квота"], ["Ед. изм.", "Өлш. бір."], ["Подписать и опубликовать", "Қол қойып жариялау"], ["Начать приём заявок", "Өтінімдерді қабылдауды бастау"], ["Внести изменения", "Өзгерістер енгізу"], ["Завершить приём и вскрыть заявки", "Қабылдауды аяқтап, өтінімдерді ашу"], ["Подвести итоги", "Қорытынды шығару"], ["Пересмотр итогов", "Қорытындыны қайта қарау"], ["Отменить закупку", "Сатып алуды болдырмау"], ["Публичная карточка", "Жария карточка"], ["Сроки", "Мерзімдер"], ["Публикация", "Жариялау"], ["Начало приёма", "Қабылдаудың басталуы"], ["Итоги", "Қорытынды"], ["Поправки", "Түзетулер"], ["Поправок нет", "Түзетулер жоқ"], ["Участник", "Қатысушы"], ["Отеч. произв.", "Отандық өнд."], ["Сумма заявки, ₸", "Өтінім сомасы, ₸"], ["Обеспечение", "Қамтамасыз ету"], ["Проверить по реестрам", "Тізілімдер бойынша тексеру"], ["Допустить", "Жіберу"], ["Отклонить", "Қабылдамау"], ["Сравнение ценовых предложений по лотам", "Лоттар бойынша баға ұсыныстарын салыстыру"], ["Условная цена, ₸", "Шартты баға, ₸"], ["Отклонение от плановой", "Жоспардан ауытқу"], ["Договоры по итогам", "Қорытынды бойынша шарттар"], ["Сформировать договор", "Шарт қалыптастыру"], ["Реестр договоров и контроль исполнения", "Шарттар тізілімі және орындалуын бақылау"], ["Доступно только сотрудникам УОГ", "Тек УОГ қызметкерлеріне қолжетімді"], ["№ договора", "Шарт №"], ["Исполнение", "Орындалуы"], ["Договоров нет.", "Шарттар жоқ."], ["Сведения о договоре", "Шарт туралы мәліметтер"], ["Основание", "Негіздеме"], ["Предмет договора", "Шарт нысанасы"], ["Сумма договора", "Шарт сомасы"], ["Дата договора", "Шарт күні"], ["Срок действия", "Қолданылу мерзімі"], ["Подпись заказчика", "Тапсырыс берушінің қолтаңбасы"], ["Подпись поставщика", "Өнім берушінің қолтаңбасы"], ["Контроль исполнения", "Орындалуын бақылау"], ["Актов исполнения пока нет.", "Орындау актілері әзірге жоқ."], ["Печатная форма договора", "Шарттың баспа нысаны"], ["Подписать ЭЦП (заказчик)", "ЭЦҚ-мен қол қою (тапсырыс беруші)"], ["Подписать ЭЦП (поставщик)", "ЭЦҚ-мен қол қою (өнім беруші)"], ["+ Акт исполнения", "+ Орындау актісі"], ["Назад к договору", "Шартқа оралу"], ["Печать / сохранить в PDF", "Басып шығару / PDF-ке сақтау"], ["Изменить", "Өзгерту"], ["Дополнить", "Толықтыру"], ["Отозвать", "Кері қайтару"], ["Открыт приём заявок", "Өтінімдерді қабылдау ашық"], ["Мои подписки →", "Менің жазылымдарым →"], ["Вы ещё не подавали заявок.", "Сіз әлі өтінім берген жоқсыз."], ["Статус закупки", "Сатып алу мәртебесі"], ["Статус заявки", "Өтінім мәртебесі"], ["Подача заявки", "Өтінім беру"], ["Изменение заявки", "Өтінімді өзгерту"], ["1. Лоты и ценовое предложение", "1. Лоттар және баға ұсынысы"], ["2. Документы заявки", "2. Өтінім құжаттары"], ["3. Обеспечение заявки", "3. Өтінімді қамтамасыз ету"], ["Плановая цена, ₸", "Жоспарлы баға, ₸"], ["Ваша цена за ед., ₸", "Сіздің бірлік бағаңыз, ₸"], ["Итого по заявке", "Өтінім бойынша жиыны"], ["Вид обеспечения", "Қамтамасыз ету түрі"], ["Банковская гарантия", "Банк кепілдігі"], ["Гарантийный взнос", "Кепілдік жарна"], ["Подтверждаю согласие с условиями документации и проекта договора", "Құжаттама мен шарт жобасының талаптарына келісемін"], ["Подписать ЭЦП и подать заявку", "ЭЦҚ-мен қол қойып, өтінім беру"], ["Подписать ЭЦП и сохранить изменения", "ЭЦҚ-мен қол қойып, өзгерістерді сақтау"], ["Подписки на закупки", "Сатып алуларға жазылым"], ["Уведомления о новых объявлениях по вашим параметрам", "Сіздің параметрлеріңіз бойынша жаңа хабарландырулар туралы хабарламалар"], ["Параметры подписки", "Жазылым параметрлері"], ["Ключевые слова (через запятую)", "Кілт сөздер (үтір арқылы)"], ["Способы закупки", "Сатып алу тәсілдері"], ["Уведомлять по электронной почте", "Электрондық пошта арқылы хабарлау"], ["Сохранить подписку", "Жазылымды сақтау"], ["Подходящие закупки, открытые сейчас", "Қазір ашық сәйкес сатып алулар"], ["Сотрудники организации", "Ұйым қызметкерлері"], ["+ Добавить сотрудника", "+ Қызметкер қосу"], ["ФИО", "ТАӘ"], ["Должность", "Лауазымы"], ["Роль на портале", "Порталдағы рөлі"], ["Добавлен", "Қосылған"], ["Изменить роль", "Рөлді өзгерту"], ["Заблокировать", "Бұғаттау"], ["Разблокировать", "Бұғаттан шығару"], ["Журнал действий пользователей", "Пайдаланушылар әрекеттерінің журналы"], ["Аудит всех значимых действий на портале: входы, публикации, подписания, решения", "Порталдағы барлық маңызды әрекеттердің аудиті: кірулер, жарияланымдар, қол қоюлар, шешімдер"], ["Пользователь, действие или объект", "Пайдаланушы, әрекет немесе нысан"], ["Роль", "Рөл"], ["Все роли", "Барлық рөлдер"], ["Дата и время", "Күні мен уақыты"], ["Пользователь", "Пайдаланушы"], ["Действие", "Әрекет"], ["Объект", "Нысан"], ["Зарегистрированные организации", "Тіркелген ұйымдар"], ["Проверка заявлений на регистрацию поставщиков", "Өнім берушілердің тіркелу өтініштерін тексеру"], ["Организация", "Ұйым"], ["БИН / рег. номер", "БСН / тірк. нөмірі"], ["Резидентство", "Резиденттігі"], ["Активировать", "Белсендіру"], ["Уведомления", "Хабарламалар"], ["Отметить все прочитанными", "Барлығын оқылды деп белгілеу"], ["Новых уведомлений нет", "Жаңа хабарламалар жоқ"], ["Требуется вход", "Кіру қажет"], ["Этот раздел доступен только зарегистрированным пользователям.", "Бұл бөлім тек тіркелген пайдаланушыларға қолжетімді."], ["Страница не найдена", "Бет табылмады"], ["Запрошенная страница не существует или была удалена.", "Сұралған бет жоқ немесе жойылған."], ["На главную", "Басты бетке"], ["Подписание ЭЦП — NCALayer", "ЭЦҚ-мен қол қою — NCALayer"], ["Подключение к NCALayer…", "NCALayer-ге қосылу…"], ["Тип хранилища ключа", "Кілт қоймасының түрі"], ["Выберите сертификат", "Сертификатты таңдаңыз"], ["Подписать", "Қол қою"], ["Формирование подписи…", "Қолтаңбаны қалыптастыру…"], ["✓ Документ подписан", "✓ Құжатқа қол қойылды"], ["Документ:", "Құжат:"], ["Персональный компьютер (PKCS#12)", "Дербес компьютер (PKCS#12)"], ["Удостоверение личности", "Жеке куәлік"], ["Закрыть", "Жабу"], ["Сохранить", "Сақтау"], ["Сброс данных", "Деректерді қалпына келтіру"], ["Сбросить", "Қалпына келтіру"], ["Заполните обязательные поля", "Міндетті өрістерді толтырыңыз"], ["Данные восстановлены", "Деректер қалпына келтірілді"], ["Вы вышли из системы", "Сіз жүйеден шықтыңыз"], ["Не значится", "Тізімде жоқ"], ["Проверка по внешним реестрам", "Сыртқы тізілімдер бойынша тексеру"], ["Реестр", "Тізілім"], ["Результат", "Нәтиже"], ["Квалификационные требования.pdf", "Біліктілік талаптары.pdf"], ["Техническая спецификация.pdf", "Техникалық ерекшелік.pdf"], ["Проект договора.pdf", "Шарт жобасы.pdf"], ["Тендерная документация.pdf", "Тендерлік құжаттама.pdf"], ["Файлы не приложены", "Файлдар тіркелмеген"], ["Протокол об итогах закупки", "Сатып алу қорытындылары туралы хаттама"], ["1. Состав закупочной комиссии", "1. Сатып алу комиссиясының құрамы"], ["2. Представленные заявки", "2. Ұсынылған өтінімдер"], ["3. Итоги по лотам", "3. Лоттар бойынша қорытындылар"], ["4. Решение", "4. Шешім"], ["Дата и время подачи", "Берілген күні мен уақыты"], ["Место", "Орын"], ["Председатель комиссии", "Комиссия төрағасы"], ["Член комиссии", "Комиссия мүшесі"], ["Секретарь комиссии", "Комиссия хатшысы"], ["Администратор организации", "Ұйым әкімшісі"], ["Менеджер закупок", "Сатып алу менеджері"], ["Менеджер по закупкам", "Сатып алу жөніндегі менеджер"], ["Администратор портала", "Портал әкімшісі"], ["Директор", "Директор"], ["Генеральный директор", "Бас директор"], ["Подача заявок", "Өтінімдер беру"], ["Подписание договоров", "Шарттарға қол қою"], ["Наблюдатель", "Бақылаушы"], ["Новая жалоба", "Жаңа шағым"], ["Новое объявление", "Жаңа хабарландыру"], ["Сумма", "Сомасы"], ["Пункт", "Тармақ"], ["Выберите объявление", "Хабарландыруды таңдаңыз"], ["— не выбран —", "— таңдалмаған —"], ["Обоснование", "Негіздеме"], ["Причина отмены", "Болдырмау себебі"], ["Основание отклонения", "Қабылдамау негізі"], ["Основание пересмотра", "Қайта қарау негізі"], ["Содержание изменений", "Өзгерістердің мазмұны"], ["Новая дата окончания приёма заявок", "Өтінімдерді қабылдаудың жаңа аяқталу күні"], ["Изменённые документы", "Өзгертілген құжаттар"], ["Внесение изменений в документацию", "Құжаттамаға өзгерістер енгізу"], ["Подписать ЭЦП", "ЭЦҚ-мен қол қою"], ["Подписать ЭЦП и отменить", "ЭЦҚ-мен қол қойып, болдырмау"], ["Подписать ЭЦП и сохранить", "ЭЦҚ-мен қол қойып, сақтау"], ["Подписать ЭЦП и добавить", "ЭЦҚ-мен қол қойып, қосу"], ["Подписать ЭЦП и отозвать", "ЭЦҚ-мен қол қойып, кері қайтару"], ["Новый пункт плана закупок", "Сатып алу жоспарының жаңа тармағы"], ["+ Добавить пункт плана", "+ Жоспар тармағын қосу"], ["+ Создать объявление", "+ Хабарландыру құру"], ["+ Добавить лот", "+ Лот қосу"], ["Наименование товара, работы, услуги", "Тауардың, жұмыстың, қызметтің атауы"], ["Единица измерения", "Өлшем бірлігі"], ["Цена за единицу, ₸", "Бірлік бағасы, ₸"], ["Срок закупки (месяц)", "Сатып алу мерзімі (ай)"], ["Основание корректировки", "Түзету негізі"], ["Отправить приглашение", "Шақыру жіберу"], ["Новый сотрудник", "Жаңа қызметкер"], ["Электронная почта для приглашения", "Шақыруға арналған электрондық пошта"], ["Причина", "Себебі"], ["Решение по жалобе", "Шағым бойынша шешім"], ["Удовлетворить жалобу", "Шағымды қанағаттандыру"], ["Отклонить жалобу", "Шағымды қабылдамау"], ["Решение ещё не принято. Срок рассмотрения — 10 рабочих дней.", "Шешім әлі қабылданған жоқ. Қарау мерзімі — 10 жұмыс күні."], ["Комментарий", "Түсініктеме"], ["Дополнение заявки", "Өтінімді толықтыру"], ["Отзыв заявки", "Өтінімді кері қайтару"], ["Не победила", "Жеңбеді"], ["Уже приложено:", "Тіркелген:"], ["Цена договора и порядок оплаты", "Шарт бағасы және төлем тәртібі"], ["Да, есть сертификат СТ-KZ", "Иә, СТ-KZ сертификаты бар"], ["Другая", "Басқа"], ["Российская Федерация", "Ресей Федерациясы"], ["Республика Беларусь", "Беларусь Республикасы"], ["Республика Узбекистан", "Өзбекстан Республикасы"], ["Кыргызская Республика", "Қырғыз Республикасы"], ["Китайская Народная Республика", "Қытай Халық Республикасы"], ["Турецкая Республика", "Түрік Республикасы"], ["Регистрационный номер в стране резидентства", "Резиденттік елдегі тіркеу нөмірі"], ["Налоговый номер (ИНН / TIN)", "Салық нөмірі (ИНН / TIN)"], ["Учредительные документы (с переводом)", "Құрылтай құжаттары (аудармасымен)"], ["Перейти ко входу", "Кіруге өту"], ["Заявление принято", "Өтініш қабылданды"], ["Процедура приостановлена: по закупке есть нерассмотренная жалоба", "Рәсім тоқтатылды: сатып алу бойынша қаралмаған шағым бар"], ["Сначала рассмотрите все заявки: осталось", "Алдымен барлық өтінімдерді қараңыз: қалды"], ["Изменения опубликованы", "Өзгерістер жарияланды"], ["Закупка отменена", "Сатып алу болдырылмады"], ["Итоги подведены, протокол сформирован", "Қорытынды шығарылды, хаттама қалыптастырылды"], ["Подписка сохранена", "Жазылым сақталды"], ["Заявка подана и подписана ЭЦП", "Өтінім берілді және ЭЦҚ-мен қол қойылды"], ["Заявка отозвана", "Өтінім кері қайтарылды"], ["Документы добавлены в заявку", "Құжаттар өтінімге қосылды"], ["Изменения в заявку сохранены", "Өтінімдегі өзгерістер сақталды"], ["Выберите хотя бы один лот", "Кемінде бір лотты таңдаңыз"], ["Приложите документы заявки", "Өтінім құжаттарын тіркеңіз"], ["Приложите документ обеспечения заявки", "Өтінімді қамтамасыз ету құжатын тіркеңіз"], ["Подтвердите согласие с условиями документации", "Құжаттама талаптарына келісіміңізді растаңыз"], ["Жалоба принята к рассмотрению", "Шағым қарауға қабылданды"], ["Решение по жалобе сохранено", "Шағым бойынша шешім сақталды"], ["Организация активирована", "Ұйым белсендірілді"], ["Договор исполнен в полном объёме", "Шарт толық көлемде орындалды"], ["Акт исполнения добавлен", "Орындау актісі қосылды"], ["Договор подписан обеими сторонами и вступил в силу", "Шартқа екі тарап қол қойды және ол күшіне енді"], ["Договор подписан. Ожидается подпись поставщика", "Шартқа қол қойылды. Өнім берушінің қолтаңбасы күтілуде"], ["Объявление опубликовано", "Хабарландыру жарияланды"], ["Приём заявок открыт", "Өтінімдерді қабылдау ашылды"], ["Итоги аннулированы, закупка возвращена на рассмотрение", "Қорытынды жойылды, сатып алу қарауға қайтарылды"], ["Нельзя пересмотреть итоги: по закупке есть подписанные договоры", "Қорытындыны қайта қарауға болмайды: сатып алу бойынша қол қойылған шарттар бар"], ["Дата окончания приёма должна быть позже даты начала", "Қабылдаудың аяқталу күні басталу күнінен кейін болуы керек"], ["Для открытого тендера срок приёма заявок — не менее 15 календарных дней", "Ашық тендер үшін өтінімдерді қабылдау мерзімі — кемінде 15 күнтізбелік күн"], ["Укажите наименование закупки", "Сатып алу атауын көрсетіңіз"], ["Заполните наименование, количество и цену для каждого лота", "Әр лот үшін атауын, санын және бағасын толтырыңыз"], ["Должен остаться хотя бы один лот", "Кемінде бір лот қалуы керек"], ["Выберите файл или укажите номер документа", "Файлды таңдаңыз немесе құжат нөмірін көрсетіңіз"], ["Количество и цена должны быть больше нуля", "Саны мен бағасы нөлден үлкен болуы керек"], ["БИН должен состоять из 12 цифр", "БСН 12 цифрдан тұруы керек"], ["Проверка подписи…", "Қолтаңба тексерілуде…"], ["Запрос к внешним источникам…", "Сыртқы көздерге сұрау…"], ["Лот не состоялся", "Лот өткізілмеді"], ["Заявок по лоту нет", "Лот бойынша өтінімдер жоқ"], ["Заявок не поступило. Закупка будет признана несостоявшейся.", "Өтінімдер түскен жоқ. Сатып алу өтпеді деп танылады."], ["Не представлено", "Ұсынылмаған"], ["Идёт рассмотрение.", "Қаралуда."], ["Закупка отменена.", "Сатып алу болдырылмады."], ["Не состоялся (нет допущенных заявок)", "Өтпеді (жіберілген өтінімдер жоқ)"], ["Подписант", "Қол қоюшы"], ["Дата подписания", "Қол қойылған күні"], ["Нерезидент", "Бейрезидент"], ["шт.", "дана"], ["Рус", "Рус"], ["Қаз", "Қаз"]]);
+  const kzw = (x) => KZ.get(x) || x;
+  const KZ_RULES = [
+    [/^Лотов: (\d+)$/, (m) => 'Лоттар: ' + m[1]],
+    [/^Организатор: (.+) · (Товар|Работа|Услуга)$/, (m) => 'Ұйымдастырушы: ' + m[1] + ' · ' + kzw(m[2])],
+    [/^Показано с (\d+) по (\d+) из (\d+) записей$/, (m) => m[3] + ' жазбаның ' + m[1] + '–' + m[2] + ' көрсетілген'],
+    [/^(Январь|Февраль|Март|Апрель|Май|Июнь|Июль|Август|Сентябрь|Октябрь|Ноябрь|Декабрь) (\d{4})$/, (m) => kzw(m[1]) + ' ' + m[2]],
+    [/^Пунктов плана: (\d+)$/, (m) => 'Жоспар тармақтары: ' + m[1]],
+    [/^Записей: (\d+)$/, (m) => 'Жазбалар: ' + m[1]],
+    [/^План закупок УОГ на (\d+) год$/, (m) => 'УОГ-тың ' + m[1] + ' жылға арналған сатып алу жоспары'],
+    [/^Пунктов: (\d+) · сумма: (.+)$/, (m) => 'Тармақтар: ' + m[1] + ' · сомасы: ' + m[2]],
+    [/^Общая сумма:$/, () => 'Жалпы сомасы:'],
+    [/^Подано заявок:$/, () => 'Берілген өтінімдер:'],
+    [/^Исполнено (.+) из (.+)$/, (m) => 'Орындалды: ' + m[1] + ' / ' + m[2]],
+    [/^(\d+)% исполнения$/, (m) => m[1] + '% орындалды'],
+    [/^Подведены (.+)$/, (m) => 'Шығарылды: ' + m[1]],
+    [/^Вход выполнен: (.+)$/, (m) => 'Кіру орындалды: ' + kzw(m[1])],
+    [/^Добро пожаловать, (.+)$/, (m) => 'Қош келдіңіз, ' + m[1]],
+    [/^Приём заявок завершится автоматически (\S+) в 18:00, после чего заявки будут вскрыты и станут доступны комиссии\.$/, (m) => 'Өтінімдерді қабылдау ' + m[1] + ' сағат 18:00-де автоматты түрде аяқталады, содан кейін өтінімдер ашылып, комиссияға қолжетімді болады.'],
+    [/^Приём заявок откроется автоматически (\S+) в 09:00\.$/, (m) => 'Өтінімдерді қабылдау ' + m[1] + ' сағат 09:00-де автоматты түрде ашылады.'],
+    [/^Договор (\S+) ожидает вашей подписи$/, (m) => m[1] + ' шарты сіздің қолтаңбаңызды күтуде'],
+    [/^Новая закупка по подписке: (.+)$/, (m) => 'Жазылым бойынша жаңа сатып алу: ' + m[1]],
+    [/^Закупка (\S+): заявки вскрыты, требуется рассмотрение$/, (m) => m[1] + ' сатып алу: өтінімдер ашылды, қарау қажет'],
+    [/^Вы признаны победителем по закупке (\S+)$/, (m) => 'Сіз ' + m[1] + ' сатып алу бойынша жеңімпаз деп танылдыңыз'],
+    [/^Ваша заявка по закупке (\S+) (допущена|отклонена)$/, (m) => m[1] + ' сатып алу бойынша өтініміңіз ' + (m[2] === 'допущена' ? 'жіберілді' : 'қабылданбады')],
+    [/^Жалоба (\S+) ожидает рассмотрения$/, (m) => m[1] + ' шағымы қарауды күтуде'],
+    [/^По закупке (\S+) подана жалоба (\S+)$/, (m) => m[1] + ' сатып алу бойынша ' + m[2] + ' шағымы берілді'],
+    [/^По жалобе (\S+) вынесено решение$/, (m) => m[1] + ' шағымы бойынша шешім шығарылды'],
+    [/^Новое заявление на регистрацию: (.+)$/, (m) => 'Тіркелуге жаңа өтініш: ' + m[1]],
+    [/^Договор (\S+-\d+)$/, (m) => 'Шарт ' + m[1]],
+    [/^Жалоба (Ж-\S+)$/, (m) => 'Шағым ' + m[1]],
+    [/^Договор № (\S+)$/, (m) => 'Шарт № ' + m[1]],
+    [/^· подана (.+)$/, (m) => '· берілді ' + m[1]],
+    [/^Условное снижение цены на (\d+)% при наличии сертификата СТ-KZ(\. Квота: лоты с отметкой доступны только отечественным производителям)?$/, (m) => 'СТ-KZ сертификаты болған кезде бағаны ' + m[1] + '%-ға шартты түрде төмендету' + (m[2] ? '. Квота: белгісі бар лоттар тек отандық өндірушілерге қолжетімді' : '')],
+    [/^(\d+)% от суммы лота \((.+) по всем лотам\)$/, (m) => 'Лот сомасының ' + m[1] + '%-ы (барлық лоттар бойынша ' + m[2] + ')'],
+    [/^При сравнении цен к заявкам отечественных производителей применено условное снижение цены на (\d+)%\.$/, (m) => 'Бағаларды салыстыру кезінде отандық өндірушілердің өтінімдеріне бағаны ' + m[1] + '%-ға шартты төмендету қолданылды.'],
+    [/^Условное снижение для отечественных производителей: (\d+)%$/, (m) => 'Отандық өндірушілер үшін шартты төмендету: ' + m[1] + '%'],
+    [/^Подходящие закупки, открытые сейчас$/, () => 'Қазір ашық сәйкес сатып алулар'],
+    [/^Подписано ЭЦП (.+)$/, (m) => 'ЭЦҚ-мен қол қойылды ' + m[1]],
+    [/^Не подписано$/, () => 'Қол қойылмаған'],
+    [/^(\d+)\. (.+)$/, (m) => (KZ.has(m[2]) ? m[1] + '. ' + KZ.get(m[2]) : undefined)],
+    [/^(\d+) файл\(ов\)$/, (m) => m[1] + ' файл'],
+    [/^([^,]+), (.+)$/, (m) => (KZ.has(m[1]) ? KZ.get(m[1]) + ', ' + m[2] : undefined)],
+    [/^Закупка отменена: (.+)$/, (m) => 'Сатып алу болдырылмады: ' + m[1]]
+  ];
+  function trS(t) {
+    if (S.lang !== 'kz' || t == null) return t;
+    const k = String(t).trim();
+    if (!k) return t;
+    let r = KZ.get(k);
+    if (r === undefined) for (const [re, f] of KZ_RULES) { const m = k.match(re); if (m) { r = f(m); if (r !== undefined) break; } }
+    return r === undefined ? t : String(t).replace(k, r);
+  }
+  function trNode(root) {
+    if (S.lang !== 'kz' || !root) return;
+    if (root.nodeType === 3) { const v = trS(root.nodeValue); if (v !== root.nodeValue) root.nodeValue = v; return; }
+    if (root.nodeType !== 1 || /^(SCRIPT|STYLE)$/.test(root.tagName)) return;
+    const attrs = (el) => ['placeholder', 'title', 'aria-label'].forEach((a) => { if (el.hasAttribute && el.hasAttribute(a)) { const v = trS(el.getAttribute(a)); if (v !== el.getAttribute(a)) el.setAttribute(a, v); } });
+    attrs(root);
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      if (n.nodeType === 3) { if (n.parentNode && /^(SCRIPT|STYLE)$/.test(n.parentNode.tagName)) continue; const v = trS(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; }
+      else attrs(n);
+    }
+  }
+  function translateAll() { trNode(document.body); }
+  new MutationObserver((ms) => { if (S.lang !== 'kz') return; ms.forEach((m) => m.addedNodes.forEach(trNode)); })
+    .observe(document.body, { childList: true, subtree: true });
+
   render();
+  translateAll();
 })();

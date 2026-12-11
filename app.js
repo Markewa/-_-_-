@@ -270,7 +270,7 @@
       if (!heads.length) return;
       t.classList.add('cards');
       $$('tbody tr', t).forEach((tr) => {
-        Array.from(tr.children).forEach((td, i) => { if (td.tagName === 'TD' && !td.hasAttribute('colspan')) td.setAttribute('data-label', heads[i] || ''); });
+        Array.from(tr.children).forEach((td, i) => { if (td.tagName === 'TD' && !td.hasAttribute('colspan')) { td.setAttribute('data-label', heads[i] || ''); if (/^Статус/.test(heads[i] || '') && td.querySelector('.badge')) td.classList.add('st'); } });
       });
     });
   }

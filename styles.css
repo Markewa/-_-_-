@@ -393,3 +393,10 @@ footer a { color: var(--m); }
   table.t.ann-t.cards td.c-opt { display: none; }
   .act-col { flex-direction: row; }
 }
+
+/* Боковая колонка уходит вниз раньше, чтобы таблицы не обрезались */
+@media (max-width: 1180px) {
+  .grid2 { grid-template-columns: 1fr; }
+  .grid2 > aside { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .grid2 > aside .panel { margin-bottom: 0; }
+}
